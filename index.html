@@ -1,0 +1,770 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LVK² Time Clock</title>
+
+<!-- ============================================================
+     FIREBASE SETUP REQUIRED — see setup instructions provided
+     alongside this file. You must replace firebaseConfig below
+     with your own project's config before this will work.
+     ============================================================ -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+
+<style>
+  :root{
+    --navy:#1F3345; --navy-deep:#13202B; --gold:#9C7A3C; --gold-light:#C9A96E;
+    --cream:#FAF8F3; --paper:#FFFFFF; --ink:#22282E; --grey:#6B7280; --line:#E3DFD6;
+    --green:#3F7A5C; --green-bg:#EAF3EE; --red:#B54B4B; --red-bg:#F8ECEC;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;background:var(--cream);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;
+    -webkit-font-smoothing:antialiased;}
+  .mono{font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;}
+  .roman{font-family:'Times New Roman',Times,Georgia,serif;}
+
+  header.topbar{
+    background:linear-gradient(180deg,var(--navy) 0%,var(--navy-deep) 100%);
+    color:#EFE9DD; padding:22px 28px; display:flex; align-items:center; justify-content:space-between;
+    border-bottom:3px solid var(--gold);
+  }
+  .brand{ display:flex; align-items:baseline; gap:12px; }
+  .brand .mark{ font-size:34px; letter-spacing:1px; font-weight:700; color:#F4EFE4; }
+  .brand .mark sup{ font-size:19px; color:var(--gold-light); }
+  .brand .tag{ font-size:11px; letter-spacing:2.5px; text-transform:uppercase; color:#9FB0BC; border-left:1px solid #3C5063; padding-left:12px; }
+  .topbar-right{ display:flex; align-items:center; gap:16px; }
+  .clock-live{ font-family:'SFMono-Regular',Consolas,monospace; font-size:15px; color:#C9D3D9; }
+  .whoami{ display:flex; align-items:center; gap:10px; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.14); padding:6px 12px; border-radius:20px; font-size:13px; }
+  .whoami b{ color:#F4EFE4; }
+  .signout{ background:none; border:none; color:#C9D3D9; font-size:12px; cursor:pointer; text-decoration:underline; padding:0; }
+
+  main{ max-width:1080px; margin:0 auto; padding:28px 20px 80px; }
+
+  .tabs{ display:flex; gap:6px; margin-bottom:22px; border-bottom:1px solid var(--line); }
+  .tab-btn{ border:none; background:none; padding:10px 18px; font-size:14px; font-weight:600; color:var(--grey); cursor:pointer; border-bottom:3px solid transparent; margin-bottom:-1px; }
+  .tab-btn.active{ color:var(--navy); border-bottom-color:var(--gold); }
+  .tab-panel{ display:none; }
+  .tab-panel.active{ display:block; }
+
+  .grid2{ display:grid; grid-template-columns:1.1fr 0.9fr; gap:20px; }
+  @media (max-width:780px){ .grid2{ grid-template-columns:1fr; } }
+
+  .card{ background:var(--paper); border:1px solid var(--line); border-radius:10px; padding:22px; box-shadow:0 1px 2px rgba(20,30,40,0.04); }
+  .card h3{ margin:0 0 14px; font-size:13px; letter-spacing:1.5px; text-transform:uppercase; color:var(--grey); }
+
+  .punch-face{ display:flex; flex-direction:column; align-items:center; text-align:center; padding:10px 0 6px; }
+  .status-pill{ display:inline-flex; align-items:center; gap:8px; padding:5px 14px; border-radius:20px; font-size:12px; font-weight:700; letter-spacing:0.5px; text-transform:uppercase; margin-bottom:14px; }
+  .status-pill.in{ background:var(--green-bg); color:var(--green); }
+  .status-pill.out{ background:var(--red-bg); color:var(--red); }
+  .status-pill .dot{ width:8px; height:8px; border-radius:50%; background:currentColor; }
+  .status-pill.in .dot{ animation:pulse 1.6s infinite; }
+  @keyframes pulse{ 0%{opacity:1;} 50%{opacity:0.35;} 100%{opacity:1;} }
+
+  .elapsed{ font-family:'SFMono-Regular',Consolas,monospace; font-size:46px; font-weight:600; color:var(--navy); letter-spacing:1px; }
+  .elapsed-label{ font-size:11px; color:var(--grey); text-transform:uppercase; letter-spacing:1.5px; margin-top:4px; }
+
+  .punch-btn{ margin-top:20px; width:100%; max-width:280px; padding:16px; border:none; border-radius:8px; font-size:16px; font-weight:700; letter-spacing:0.5px; cursor:pointer; transition:transform 0.08s ease, box-shadow 0.15s ease; }
+  .punch-btn:active{ transform:scale(0.98); }
+  .punch-btn.in{ background:var(--navy); color:#F4EFE4; }
+  .punch-btn.in:hover{ background:var(--navy-deep); }
+  .punch-btn.out{ background:var(--red); color:#fff; }
+  .punch-btn.out:hover{ background:#973d3d; }
+  .punch-btn:disabled{ opacity:0.6; cursor:default; }
+
+  .totals-row{ display:flex; gap:14px; margin-top:22px; }
+  .total-box{ flex:1; background:var(--cream); border:1px solid var(--line); border-radius:8px; padding:14px; text-align:center; }
+  .total-box .num{ font-family:'SFMono-Regular',Consolas,monospace; font-size:22px; font-weight:700; color:var(--navy); }
+  .total-box .lbl{ font-size:10.5px; color:var(--grey); text-transform:uppercase; letter-spacing:1px; margin-top:3px; }
+
+  .stub{ position:relative; display:flex; gap:14px; align-items:flex-start; padding:12px 12px 12px 18px; margin-bottom:10px; background:var(--paper); border:1px dashed var(--line); border-radius:6px; }
+  .stub::before{ content:''; position:absolute; left:-1px; top:50%; transform:translateY(-50%); width:10px; height:10px; border-radius:50%; background:var(--cream); border:1px dashed var(--line); }
+  .stub .punchmark{ width:34px; height:34px; border-radius:50%; flex:none; display:flex; align-items:center; justify-content:center; font-size:10px; font-weight:800; letter-spacing:0.5px; border:2px solid var(--navy); color:var(--navy); }
+  .stub.open .punchmark{ border-color:var(--green); color:var(--green); }
+  .stub .stub-body{ flex:1; }
+  .stub .times{ font-family:'SFMono-Regular',Consolas,monospace; font-size:14px; font-weight:600; color:var(--ink); }
+  .stub .times .arrow{ color:var(--grey); margin:0 6px; }
+  .stub .desc{ font-size:13px; color:var(--grey); margin-top:4px; }
+  .stub .desc.missing{ color:var(--red); font-style:italic; }
+  .stub .dur{ font-size:11px; color:var(--gold); font-weight:700; margin-top:4px; text-transform:uppercase; letter-spacing:0.5px; }
+  .stub .rowbtn{ background:none; border:none; color:var(--grey); font-size:11px; cursor:pointer; text-decoration:underline; padding:0; margin-top:6px; }
+
+  .empty-note{ color:var(--grey); font-size:13px; padding:8px 0; }
+
+  .toolbar{ display:flex; gap:10px; align-items:center; margin-bottom:18px; flex-wrap:wrap; }
+  .btn{ border:1px solid var(--line); background:var(--paper); color:var(--navy); padding:9px 16px; border-radius:7px; font-size:13px; font-weight:600; cursor:pointer; }
+  .btn:hover{ border-color:var(--gold); }
+  .btn.primary{ background:var(--navy); color:#F4EFE4; border-color:var(--navy); }
+  .btn.primary:hover{ background:var(--navy-deep); }
+  .btn.gold{ background:var(--gold); color:#fff; border-color:var(--gold); }
+  .btn.gold:hover{ background:#87692F; }
+  .btn:disabled{ opacity:0.5; cursor:default; }
+
+  .partner-grid{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; margin-bottom:24px; }
+  .partner-card{ background:var(--paper); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .partner-card .pname{ font-weight:700; font-size:14.5px; color:var(--navy); }
+  .partner-card .prole{ font-size:11px; color:var(--grey); text-transform:uppercase; letter-spacing:1px; margin-bottom:10px; min-height:14px; }
+  .partner-card .pw{ display:flex; justify-content:space-between; font-size:12.5px; color:var(--grey); margin-top:4px; }
+  .partner-card .pw b{ color:var(--ink); font-family:'SFMono-Regular',Consolas,monospace; }
+
+  table.logtable{ width:100%; border-collapse:collapse; font-size:13px; }
+  table.logtable th{ text-align:left; font-size:10.5px; text-transform:uppercase; letter-spacing:1px; color:var(--grey); border-bottom:2px solid var(--line); padding:8px 10px; }
+  table.logtable td{ padding:9px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  table.logtable tr:hover td{ background:var(--cream); }
+  .tag-user{ font-weight:700; color:var(--navy); }
+
+  .chart-wrap{ position:relative; height:260px; }
+
+  .modal-backdrop{ position:fixed; inset:0; background:rgba(19,32,43,0.55); display:none; align-items:center; justify-content:center; z-index:50; padding:20px; }
+  .modal-backdrop.show{ display:flex; }
+  .modal{ background:var(--paper); border-radius:12px; padding:26px; max-width:420px; width:100%; }
+  .modal h4{ margin:0 0 6px; color:var(--navy); }
+  .modal p{ margin:0 0 14px; font-size:13px; color:var(--grey); }
+  .modal textarea{ width:100%; min-height:100px; border:1px solid var(--line); border-radius:8px; padding:10px; font-size:14px; font-family:inherit; resize:vertical; }
+  .modal textarea:focus{ outline:2px solid var(--gold); border-color:var(--gold); }
+  .modal .err{ color:var(--red); font-size:12px; margin-top:6px; display:none; }
+  .modal-actions{ display:flex; justify-content:flex-end; gap:10px; margin-top:16px; }
+
+  /* auth screens */
+  .auth-wrap{ max-width:400px; margin:70px auto; }
+  .auth-card{ background:var(--paper); border:1px solid var(--line); border-radius:12px; padding:30px; }
+  .auth-card h3{ margin:0 0 4px; font-size:20px; color:var(--navy); text-transform:none; letter-spacing:0; }
+  .auth-card .sub{ font-size:13px; color:var(--grey); margin-bottom:20px; }
+  .field{ margin-bottom:14px; }
+  .field label{ display:block; font-size:12px; font-weight:600; color:var(--grey); text-transform:uppercase; letter-spacing:0.5px; margin-bottom:5px; }
+  .field input{ width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:7px; font-size:14px; font-family:inherit; }
+  .field input:focus{ outline:2px solid var(--gold); border-color:var(--gold); }
+  .auth-err{ background:var(--red-bg); color:var(--red); font-size:12.5px; padding:9px 12px; border-radius:7px; margin-bottom:14px; display:none; }
+  .auth-switch{ text-align:center; font-size:13px; color:var(--grey); margin-top:16px; }
+  .auth-switch button{ background:none; border:none; color:var(--navy); font-weight:700; cursor:pointer; text-decoration:underline; padding:0; font-size:13px; }
+  .auth-brand{ text-align:center; margin-bottom:24px; }
+
+  .footnote{ text-align:center; color:var(--grey); font-size:11.5px; margin-top:30px; }
+  .status-msg{ font-size:12.5px; color:var(--grey); margin-top:10px; min-height:16px; }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="mark roman">LVK<sup>2</sup></span>
+    <span class="tag">Time Clock</span>
+  </div>
+  <div class="topbar-right">
+    <span class="clock-live mono" id="liveClock">--:--:--</span>
+    <div class="whoami" id="whoamiBox" style="display:none;">
+      <span>Signed in as <b id="whoamiName"></b></span>
+      <button class="signout" id="signOutBtn">Sign out</button>
+    </div>
+  </div>
+</header>
+
+<main>
+
+  <!-- AUTH SCREENS -->
+  <div class="auth-wrap" id="authWrap" style="display:none;">
+    <div class="auth-brand"><span class="mark roman" style="font-size:30px; color:var(--navy);">LVK<sup style="color:var(--gold);">2</sup></span></div>
+    <div class="auth-card">
+      <div id="loginPane">
+        <h3>Sign in</h3>
+        <div class="sub">Use your LVK2 time clock username and password.</div>
+        <div class="auth-err" id="loginErr"></div>
+        <div class="field"><label>Username</label><input type="text" id="loginUsername" autocomplete="username"></div>
+        <div class="field"><label>Password</label><input type="password" id="loginPassword" autocomplete="current-password"></div>
+        <button class="btn primary" style="width:100%;" id="loginBtn">Sign In</button>
+        <div class="auth-switch">No account yet? <button id="showSignup">Create one</button></div>
+      </div>
+      <div id="signupPane" style="display:none;">
+        <h3>Create your account</h3>
+        <div class="sub">Set up your own username and password to start clocking in.</div>
+        <div class="auth-err" id="signupErr"></div>
+        <div class="field"><label>Access Code</label><input type="password" id="signupAccessCode" autocomplete="off" placeholder="Ask Kevin for the LVK2 access code"></div>
+        <div class="field"><label>Display Name</label><input type="text" id="signupDisplay" placeholder="e.g. Vincent Vargas" autocomplete="name"></div>
+        <div class="field"><label>Role (optional)</label><input type="text" id="signupRole" placeholder="e.g. COO"></div>
+        <div class="field"><label>Username</label><input type="text" id="signupUsername" autocomplete="username"></div>
+        <div class="field"><label>Password</label><input type="password" id="signupPassword" autocomplete="new-password"></div>
+        <div class="field"><label>Confirm Password</label><input type="password" id="signupPassword2" autocomplete="new-password"></div>
+        <button class="btn primary" style="width:100%;" id="signupBtn">Create Account</button>
+        <div class="auth-switch">Already have an account? <button id="showLogin">Sign in</button></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN APP -->
+  <div id="appPanel" style="display:none;">
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="me">My Time Clock</button>
+      <button class="tab-btn" data-tab="team">Team Overview</button>
+    </div>
+
+    <div class="tab-panel active" id="tab-me">
+      <div class="grid2">
+        <div class="card">
+          <h3>Punch Clock</h3>
+          <div class="punch-face">
+            <div class="status-pill out" id="statusPill"><span class="dot"></span><span id="statusText">Clocked Out</span></div>
+            <div class="elapsed mono" id="elapsedDisplay">00:00:00</div>
+            <div class="elapsed-label" id="elapsedLabel">No active session</div>
+            <button class="punch-btn in" id="punchBtn">Clock In</button>
+            <div class="status-msg" id="punchMsg"></div>
+          </div>
+          <div class="totals-row">
+            <div class="total-box"><div class="num mono" id="todayTotal">0h 00m</div><div class="lbl">Today</div></div>
+            <div class="total-box"><div class="num mono" id="weekTotal">0h 00m</div><div class="lbl">This Week (Sun–Sat)</div></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Today's Sessions</h3>
+          <div id="todaySessions"></div>
+        </div>
+      </div>
+      <div class="card" style="margin-top:20px;">
+        <h3>This Week at a Glance</h3>
+        <div class="chart-wrap"><canvas id="myWeekChart"></canvas></div>
+      </div>
+    </div>
+
+    <div class="tab-panel" id="tab-team">
+      <div class="toolbar">
+        <button class="btn primary" id="loadTeamBtn">Load Team Data</button>
+        <button class="btn gold" id="exportBtn" disabled>Export to Excel</button>
+        <span class="status-msg" id="teamMsg"></span>
+      </div>
+      <div class="partner-grid" id="partnerGrid"></div>
+      <div class="card" style="margin-bottom:20px;">
+        <h3>Weekly Hours by Partner (last 8 weeks)</h3>
+        <div class="chart-wrap"><canvas id="teamChart"></canvas></div>
+      </div>
+      <div class="card">
+        <h3>Full Activity Log</h3>
+        <div style="overflow-x:auto;">
+          <table class="logtable" id="logTable">
+            <thead><tr><th>Partner</th><th>Date</th><th>Clock In</th><th>Clock Out</th><th>Duration</th><th>Description</th></tr></thead>
+            <tbody id="logTableBody"><tr><td colspan="6" class="empty-note">Click "Load Team Data" to view records.</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="footnote">LVK2, LLC &mdash; internal time tracking &middot; records retained indefinitely for payroll and grant/loan reporting purposes</div>
+</main>
+
+<div class="modal-backdrop" id="descModal">
+  <div class="modal">
+    <h4>Before you clock out&hellip;</h4>
+    <p>Describe the work you completed during this session.</p>
+    <textarea id="descInput" placeholder="e.g. Sourced sensor components for prototype, met with Nate re: operating agreement revisions..."></textarea>
+    <div class="err" id="descErr">A description is required before clocking out.</div>
+    <div class="modal-actions">
+      <button class="btn" id="descCancel">Cancel</button>
+      <button class="btn primary" id="descConfirm">Clock Out</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+
+  // =====================================================================
+  // FIREBASE CONFIG — replace with your project's config from the
+  // Firebase console (Project settings → General → Your apps → SDK setup)
+  // =====================================================================
+  const firebaseConfig = {
+    apiKey: "AIzaSyBGTN6uqsZMFeYWlFjkIE0x7ZGd3MQNUYA",
+    authDomain: "lvk2-clock.firebaseapp.com",
+    projectId: "lvk2-clock",
+    storageBucket: "lvk2-clock.firebasestorage.app",
+    messagingSenderId: "691991050832",
+    appId: "1:691991050832:web:e85d092d0f71f2e6756f55"
+  };
+  firebase.initializeApp(firebaseConfig);
+  const auth = firebase.auth();
+  const db = firebase.firestore();
+
+  const FAKE_DOMAIN = '@lvk2-timeclock.local';
+  // Shared access code required to create a new account — change this to
+  // whatever phrase you want, then tell only your partners what it is.
+  // This is a simple deterrent, not real security: anyone who views this
+  // page's source can find it. It just stops a leaked link from turning
+  // into random strangers signing up.
+  const SIGNUP_ACCESS_CODE = "LVK2-Partners-2026";
+  function usernameToEmail(u){
+    const clean = (u||'').trim().toLowerCase().replace(/[^a-z0-9._-]/g,'');
+    return clean + FAKE_DOMAIN;
+  }
+
+  let currentUser = null;      // firebase auth user object
+  let myProfile = null;        // { displayName, role }
+  let statusState = { clockedIn:false, clockInISO:null, entryId:null };
+  let tickHandle = null;
+  let todayBaseSeconds = 0;
+  let weekBaseSeconds = 0;
+  let teamCache = null;        // { entries:[...], users:[...] }
+
+  // ---------- date helpers ----------
+  function pad(n){ return n.toString().padStart(2,'0'); }
+  function isoDate(d){ return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()); }
+  function weekStartOf(d){ const c=new Date(d); c.setHours(0,0,0,0); c.setDate(c.getDate()-c.getDay()); return c; }
+  function weekEndOf(ws){ const c=new Date(ws); c.setDate(c.getDate()+6); return c; }
+  function fmtHM(totalSeconds){ const h=Math.floor(totalSeconds/3600); const m=Math.floor((totalSeconds%3600)/60); return h+'h '+pad(m)+'m'; }
+  function fmtClock(totalSeconds){ const h=Math.floor(totalSeconds/3600); const m=Math.floor((totalSeconds%3600)/60); const s=Math.floor(totalSeconds%60); return pad(h)+':'+pad(m)+':'+pad(s); }
+  function fmtTime(iso){ const d=new Date(iso); let h=d.getHours(); const m=d.getMinutes(); const ap=h>=12?'PM':'AM'; h=h%12; if(h===0)h=12; return h+':'+pad(m)+' '+ap; }
+  function fmtDateShort(iso){ const d=new Date(iso+'T00:00:00'); return d.toLocaleDateString(undefined,{month:'short',day:'numeric'}); }
+  function escapeHtml(str){ return (str||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+  function dayTotalSeconds(sessions, nowIfOpen){
+    let total = 0;
+    (sessions||[]).forEach(s => {
+      if (s.clockOut) total += (new Date(s.clockOut)-new Date(s.clockIn))/1000;
+      else if (nowIfOpen) total += (Date.now()-new Date(s.clockIn))/1000;
+    });
+    return total;
+  }
+
+  // ---------- auth wiring ----------
+  function showAuthErr(el, msg){ el.textContent = msg; el.style.display='block'; }
+  function hideAuthErr(el){ el.style.display='none'; }
+
+  document.getElementById('showSignup').addEventListener('click', () => {
+    document.getElementById('loginPane').style.display='none';
+    document.getElementById('signupPane').style.display='block';
+  });
+  document.getElementById('showLogin').addEventListener('click', () => {
+    document.getElementById('signupPane').style.display='none';
+    document.getElementById('loginPane').style.display='block';
+  });
+
+  document.getElementById('loginBtn').addEventListener('click', async () => {
+    const err = document.getElementById('loginErr'); hideAuthErr(err);
+    const u = document.getElementById('loginUsername').value.trim();
+    const p = document.getElementById('loginPassword').value;
+    if (!u || !p){ showAuthErr(err, 'Enter your username and password.'); return; }
+    try {
+      await auth.signInWithEmailAndPassword(usernameToEmail(u), p);
+    } catch(e){
+      showAuthErr(err, e.code === 'auth/invalid-credential' || e.code === 'auth/wrong-password' || e.code === 'auth/user-not-found'
+        ? 'Incorrect username or password.' : 'Sign in failed: '+e.message);
+    }
+  });
+
+  document.getElementById('signupBtn').addEventListener('click', async () => {
+    const err = document.getElementById('signupErr'); hideAuthErr(err);
+    const accessCode = document.getElementById('signupAccessCode').value;
+    const displayName = document.getElementById('signupDisplay').value.trim();
+    const role = document.getElementById('signupRole').value.trim();
+    const u = document.getElementById('signupUsername').value.trim();
+    const p = document.getElementById('signupPassword').value;
+    const p2 = document.getElementById('signupPassword2').value;
+    if (accessCode !== SIGNUP_ACCESS_CODE){ showAuthErr(err, 'Incorrect access code.'); return; }
+    if (!displayName || !u || !p){ showAuthErr(err, 'Display name, username, and password are required.'); return; }
+    if (p.length < 6){ showAuthErr(err, 'Password must be at least 6 characters.'); return; }
+    if (p !== p2){ showAuthErr(err, 'Passwords do not match.'); return; }
+    suppressAutoEntry = true;
+    try {
+      const cred = await auth.createUserWithEmailAndPassword(usernameToEmail(u), p);
+      const profile = { displayName, role: role||'', username: u.toLowerCase(), createdAt: new Date().toISOString() };
+      await db.collection('users').doc(cred.user.uid).set(profile);
+      // Enter directly with the profile we just wrote, rather than relying on
+      // onAuthStateChanged to re-fetch it (that listener fires as soon as the
+      // account is created, which can race ahead of this write completing).
+      suppressAutoEntry = false;
+      await enterApp(cred.user, profile);
+    } catch(e){
+      suppressAutoEntry = false;
+      showAuthErr(err, e.code === 'auth/email-already-in-use' ? 'That username is already taken.' : 'Sign up failed: '+e.message);
+    }
+  });
+
+  document.getElementById('signOutBtn').addEventListener('click', () => auth.signOut());
+
+  let enteredUid = null;
+  let suppressAutoEntry = false;
+  async function enterApp(user, profile){
+    if (enteredUid === user.uid) return; // already entered via signup or listener
+    enteredUid = user.uid;
+    currentUser = user;
+    myProfile = profile;
+    document.getElementById('authWrap').style.display = 'none';
+    document.getElementById('whoamiBox').style.display = 'flex';
+    document.getElementById('whoamiName').textContent = myProfile.displayName;
+    document.getElementById('appPanel').style.display = 'block';
+    startApp();
+  }
+
+  auth.onAuthStateChanged(async (user) => {
+    if (user){
+      if (suppressAutoEntry) return; // signup handler will call enterApp itself once the profile write lands
+      if (enteredUid === user.uid) return;
+      const profSnap = await db.collection('users').doc(user.uid).get();
+      const profile = profSnap.exists ? profSnap.data() : { displayName: 'Member', role:'' };
+      await enterApp(user, profile);
+    } else {
+      currentUser = null; myProfile = null; enteredUid = null;
+      document.getElementById('authWrap').style.display = 'block';
+      document.getElementById('whoamiBox').style.display = 'none';
+      document.getElementById('appPanel').style.display = 'none';
+      // reset to the login pane so signing back in doesn't land on a hidden form
+      document.getElementById('signupPane').style.display = 'none';
+      document.getElementById('loginPane').style.display = 'block';
+      document.getElementById('loginErr').style.display = 'none';
+      document.getElementById('signupErr').style.display = 'none';
+      if (tickHandle) clearInterval(tickHandle);
+    }
+  });
+
+  // ---------- status & punch logic ----------
+  async function loadStatus(){
+    const snap = await db.collection('status').doc(currentUser.uid).get();
+    statusState = snap.exists ? snap.data() : { clockedIn:false };
+  }
+
+  async function clockIn(){
+    const now = new Date();
+    const entry = {
+      uid: currentUser.uid,
+      displayName: myProfile.displayName,
+      clockIn: now.toISOString(),
+      clockOut: null,
+      description: null,
+      date: isoDate(now),
+      weekStart: isoDate(weekStartOf(now))
+    };
+    const ref = await db.collection('entries').add(entry);
+    statusState = { clockedIn:true, clockInISO: now.toISOString(), entryId: ref.id };
+    await db.collection('status').doc(currentUser.uid).set(statusState);
+    await refreshMyTab();
+  }
+
+  async function clockOutWithDescription(description){
+    if (statusState.entryId){
+      await db.collection('entries').doc(statusState.entryId).update({
+        clockOut: new Date().toISOString(),
+        description: description
+      });
+    }
+    statusState = { clockedIn:false };
+    await db.collection('status').doc(currentUser.uid).set(statusState);
+    await refreshMyTab();
+  }
+
+  // ---------- fetch helpers ----------
+  async function fetchMyEntries(){
+    const snap = await db.collection('entries').where('uid','==',currentUser.uid).get();
+    return snap.docs.map(d => Object.assign({ id: d.id }, d.data()));
+  }
+  async function fetchAllEntries(){
+    const snap = await db.collection('entries').get();
+    return snap.docs.map(d => Object.assign({ id: d.id }, d.data()));
+  }
+  async function fetchAllUsers(){
+    const snap = await db.collection('users').get();
+    return snap.docs.map(d => Object.assign({ uid: d.id }, d.data()));
+  }
+  async function fetchAllStatuses(){
+    const snap = await db.collection('status').get();
+    const map = {};
+    snap.docs.forEach(d => map[d.id] = d.data());
+    return map;
+  }
+
+  function groupByDate(entries){
+    const days = {};
+    entries.forEach(e => { (days[e.date] = days[e.date] || []).push(e); });
+    return days;
+  }
+
+  // ---------- my tab rendering ----------
+  let myWeekChart = null;
+
+  async function refreshMyTab(){
+    await loadStatus();
+    const pill = document.getElementById('statusPill');
+    const pillText = document.getElementById('statusText');
+    const btn = document.getElementById('punchBtn');
+    const label = document.getElementById('elapsedLabel');
+
+    if (statusState.clockedIn){
+      pill.className = 'status-pill in'; pillText.textContent = 'Clocked In';
+      btn.className = 'punch-btn out'; btn.textContent = 'Clock Out';
+      label.textContent = 'Elapsed this session';
+    } else {
+      pill.className = 'status-pill out'; pillText.textContent = 'Clocked Out';
+      btn.className = 'punch-btn in'; btn.textContent = 'Clock In';
+      label.textContent = 'No active session';
+    }
+
+    const all = await fetchMyEntries();
+    const now = new Date();
+    const ws = isoDate(weekStartOf(now));
+    const dk = isoDate(now);
+    const weekEntries = all.filter(e => e.weekStart === ws);
+    const todayEntries = weekEntries.filter(e => e.date === dk);
+
+    todayBaseSeconds = dayTotalSeconds(todayEntries, false);
+    weekBaseSeconds = dayTotalSeconds(weekEntries, false);
+    document.getElementById('todayTotal').textContent = fmtHM(dayTotalSeconds(todayEntries, true));
+    document.getElementById('weekTotal').textContent = fmtHM(dayTotalSeconds(weekEntries, true));
+
+    renderTodaySessions(todayEntries);
+    renderMyWeekChart(weekEntries, ws);
+    tickElapsed();
+  }
+
+  function renderTodaySessions(sessions){
+    const wrap = document.getElementById('todaySessions');
+    if (!sessions.length){ wrap.innerHTML = '<div class="empty-note">No sessions yet today. Clock in to get started.</div>'; return; }
+    wrap.innerHTML = sessions.slice().sort((a,b)=>b.clockIn.localeCompare(a.clockIn)).map(s => {
+      const open = !s.clockOut;
+      const dur = open ? (Date.now()-new Date(s.clockIn))/1000 : (new Date(s.clockOut)-new Date(s.clockIn))/1000;
+      const descHtml = s.description ? '<div class="desc">'+escapeHtml(s.description)+'</div>'
+        : (open ? '<div class="desc">In progress&hellip;</div>' : '<div class="desc missing">No description recorded</div>');
+      return '<div class="stub '+(open?'open':'')+'">'
+        + '<div class="punchmark">'+(open?'IN':'OK')+'</div>'
+        + '<div class="stub-body">'
+        +   '<div class="times">'+fmtTime(s.clockIn)+'<span class="arrow">&rarr;</span>'+(s.clockOut?fmtTime(s.clockOut):'&mdash;')+'</div>'
+        +   descHtml
+        +   '<div class="dur">'+fmtHM(dur)+'</div>'
+        + '</div>'
+      + '</div>';
+    }).join('');
+  }
+
+  function renderMyWeekChart(weekEntries, weekStartISO){
+    const ws = new Date(weekStartISO+'T00:00:00');
+    const byDate = groupByDate(weekEntries);
+    const labels = []; const hours = [];
+    for (let i=0;i<7;i++){
+      const d = new Date(ws); d.setDate(d.getDate()+i);
+      const dk = isoDate(d);
+      labels.push(d.toLocaleDateString(undefined,{weekday:'short'}));
+      hours.push(+(dayTotalSeconds(byDate[dk], dk===isoDate(new Date()))/3600).toFixed(2));
+    }
+    const ctx = document.getElementById('myWeekChart').getContext('2d');
+    if (myWeekChart) myWeekChart.destroy();
+    myWeekChart = new Chart(ctx, {
+      type:'bar',
+      data:{ labels, datasets:[{ label:'Hours', data:hours, backgroundColor:'#1F3345', borderRadius:4, maxBarThickness:38 }]},
+      options:{ responsive:true, maintainAspectRatio:false, plugins:{ legend:{display:false} },
+        scales:{ y:{ beginAtZero:true, ticks:{stepSize:2}, grid:{color:'#E3DFD6'} }, x:{ grid:{display:false} } } }
+    });
+  }
+
+  function tickElapsed(){
+    if (tickHandle) clearInterval(tickHandle);
+    tickHandle = setInterval(() => {
+      const el = document.getElementById('elapsedDisplay');
+      if (statusState.clockedIn && statusState.clockInISO){
+        const openSecs = (Date.now()-new Date(statusState.clockInISO))/1000;
+        el.textContent = fmtClock(openSecs);
+        document.getElementById('todayTotal').textContent = fmtHM(todayBaseSeconds+openSecs);
+        document.getElementById('weekTotal').textContent = fmtHM(weekBaseSeconds+openSecs);
+      } else {
+        el.textContent = '00:00:00';
+      }
+    }, 1000);
+  }
+
+  // ---------- team overview ----------
+  async function loadTeamData(){
+    const msg = document.getElementById('teamMsg');
+    const loadBtn = document.getElementById('loadTeamBtn');
+    loadBtn.disabled = true; msg.textContent = 'Loading team records…';
+    try {
+      const [entries, users] = await Promise.all([fetchAllEntries(), fetchAllUsers()]);
+      teamCache = { entries, users };
+      msg.textContent = 'Loaded '+entries.length+' session(s) across '+users.length+' team member(s).';
+      document.getElementById('exportBtn').disabled = entries.length === 0;
+    } catch(e){
+      msg.textContent = 'Failed to load team data: '+e.message;
+    }
+    loadBtn.disabled = false;
+    if (teamCache){
+      await renderPartnerGrid();
+      renderTeamChart();
+      renderLogTable();
+    }
+  }
+
+  async function renderPartnerGrid(){
+    const grid = document.getElementById('partnerGrid');
+    grid.innerHTML = '';
+    const statuses = await fetchAllStatuses();
+    const now = new Date();
+    const ws = isoDate(weekStartOf(now));
+    const dk = isoDate(now);
+
+    teamCache.users.forEach(u => {
+      const clockedIn = statuses[u.uid] ? !!statuses[u.uid].clockedIn : false;
+      const myEntries = teamCache.entries.filter(e => e.uid === u.uid);
+      const weekEntries = myEntries.filter(e => e.weekStart === ws);
+      const todayEntries = weekEntries.filter(e => e.date === dk);
+      const card = document.createElement('div');
+      card.className = 'partner-card';
+      card.innerHTML =
+        '<div class="pname">'+escapeHtml(u.displayName)+'</div>'
+        + '<div class="prole">'+escapeHtml(u.role||'')+'</div>'
+        + '<span class="status-pill '+(clockedIn?'in':'out')+'" style="margin-bottom:8px;"><span class="dot"></span>'+(clockedIn?'Clocked In':'Clocked Out')+'</span>'
+        + '<div class="pw"><span>Today</span><b>'+fmtHM(dayTotalSeconds(todayEntries, true))+'</b></div>'
+        + '<div class="pw"><span>This week</span><b>'+fmtHM(dayTotalSeconds(weekEntries, true))+'</b></div>';
+      grid.appendChild(card);
+    });
+  }
+
+  let teamChartInst = null;
+  function renderTeamChart(){
+    const now = new Date();
+    const weekStarts = [];
+    for (let i=7;i>=0;i--){ const d = weekStartOf(now); d.setDate(d.getDate()-i*7); weekStarts.push(isoDate(d)); }
+    const colors = ['#1F3345','#9C7A3C','#3F7A5C','#6B7280','#7A4F9C','#B5834B'];
+    const datasets = teamCache.users.map((u, idx) => {
+      const myEntries = teamCache.entries.filter(e => e.uid === u.uid);
+      const data = weekStarts.map(wk => {
+        const wkEntries = myEntries.filter(e => e.weekStart === wk);
+        return +(dayTotalSeconds(wkEntries, wk===isoDate(weekStartOf(now)))/3600).toFixed(2);
+      });
+      return { label: u.displayName, data, backgroundColor: colors[idx%colors.length], borderRadius:3 };
+    });
+    const labels = weekStarts.map(wk => fmtDateShort(wk));
+    const ctx = document.getElementById('teamChart').getContext('2d');
+    if (teamChartInst) teamChartInst.destroy();
+    teamChartInst = new Chart(ctx, {
+      type:'bar', data:{ labels, datasets },
+      options:{ responsive:true, maintainAspectRatio:false,
+        plugins:{ legend:{ position:'bottom', labels:{boxWidth:12, font:{size:11}} } },
+        scales:{ y:{ beginAtZero:true, title:{display:true,text:'Hours'}, grid:{color:'#E3DFD6'} }, x:{ grid:{display:false} } } }
+    });
+  }
+
+  function renderLogTable(){
+    const body = document.getElementById('logTableBody');
+    const rows = teamCache.entries.map(e => ({
+      user: e.displayName || e.uid,
+      date: e.date,
+      inT: fmtTime(e.clockIn),
+      outT: e.clockOut ? fmtTime(e.clockOut) : '(open)',
+      dur: e.clockOut ? fmtHM((new Date(e.clockOut)-new Date(e.clockIn))/1000) : fmtHM((Date.now()-new Date(e.clockIn))/1000)+' so far',
+      desc: e.description || '—',
+      sortKey: e.date + e.clockIn
+    })).sort((a,b) => b.sortKey.localeCompare(a.sortKey));
+    if (!rows.length){ body.innerHTML = '<tr><td colspan="6" class="empty-note">No records found yet.</td></tr>'; return; }
+    body.innerHTML = rows.map(r =>
+      '<tr><td class="tag-user">'+escapeHtml(r.user)+'</td><td>'+fmtDateShort(r.date)+'</td><td class="mono">'+r.inT+'</td><td class="mono">'+r.outT+'</td><td class="mono">'+r.dur+'</td><td>'+escapeHtml(r.desc)+'</td></tr>'
+    ).join('');
+  }
+
+  function exportToExcel(){
+    if (!teamCache || !teamCache.entries.length) return;
+    const detailRows = [['Partner','Role','Date','Day of Week','Clock In','Clock Out','Duration (hrs)','Description']];
+    const summaryMap = {};
+    const userMeta = Object.fromEntries(teamCache.users.map(u => [u.uid, u]));
+
+    teamCache.entries.slice().sort((a,b)=> (a.date+a.clockIn).localeCompare(b.date+b.clockIn)).forEach(e => {
+      const u = userMeta[e.uid] || { displayName: e.displayName, role:'' };
+      const durSec = e.clockOut ? (new Date(e.clockOut)-new Date(e.clockIn))/1000 : (Date.now()-new Date(e.clockIn))/1000;
+      detailRows.push([
+        u.displayName, u.role||'', e.date,
+        new Date(e.date+'T00:00:00').toLocaleDateString(undefined,{weekday:'long'}),
+        new Date(e.clockIn).toLocaleString(),
+        e.clockOut ? new Date(e.clockOut).toLocaleString() : '(still open)',
+        +(durSec/3600).toFixed(2),
+        e.description || ''
+      ]);
+      summaryMap[e.uid] = summaryMap[e.uid] || {};
+      summaryMap[e.uid][e.weekStart] = (summaryMap[e.uid][e.weekStart]||0) + durSec;
+    });
+
+    const summaryRows = [['Partner','Role','Week Starting (Sun)','Week Ending (Sat)','Total Hours']];
+    Object.keys(summaryMap).forEach(uid => {
+      const u = userMeta[uid] || { displayName: uid, role:'' };
+      Object.keys(summaryMap[uid]).sort().forEach(wk => {
+        const wsD = new Date(wk+'T00:00:00'); const weD = weekEndOf(wsD);
+        summaryRows.push([u.displayName, u.role||'', wk, isoDate(weD), +(summaryMap[uid][wk]/3600).toFixed(2)]);
+      });
+    });
+
+    const wb = XLSX.utils.book_new();
+    const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+    const wsDetail = XLSX.utils.aoa_to_sheet(detailRows);
+    wsSummary['!cols'] = [{wch:18},{wch:8},{wch:16},{wch:16},{wch:12}];
+    wsDetail['!cols'] = [{wch:18},{wch:8},{wch:12},{wch:12},{wch:20},{wch:20},{wch:14},{wch:50}];
+    XLSX.utils.book_append_sheet(wb, wsSummary, 'Weekly Summary');
+    XLSX.utils.book_append_sheet(wb, wsDetail, 'Session Detail');
+
+    const wbout = XLSX.write(wb, { bookType:'xlsx', type:'array' });
+    const blob = new Blob([wbout], { type:'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'LVK2_Time_Log_'+isoDate(new Date())+'.xlsx';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  // ---------- live clock & tabs ----------
+  function tickLiveClock(){
+    const el = document.getElementById('liveClock');
+    setInterval(() => { el.textContent = new Date().toLocaleTimeString(); }, 1000);
+  }
+  function wireTabs(){
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b=>b.classList.remove('active'));
+        document.querySelectorAll('.tab-panel').forEach(p=>p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('tab-'+btn.dataset.tab).classList.add('active');
+      });
+    });
+  }
+  function wirePunch(){
+    document.getElementById('punchBtn').addEventListener('click', async () => {
+      const msg = document.getElementById('punchMsg');
+      if (statusState.clockedIn){
+        document.getElementById('descInput').value = '';
+        document.getElementById('descErr').style.display = 'none';
+        document.getElementById('descModal').classList.add('show');
+        document.getElementById('descInput').focus();
+      } else {
+        document.getElementById('punchBtn').disabled = true;
+        msg.textContent = 'Clocking in…';
+        await clockIn();
+        msg.textContent = '';
+        document.getElementById('punchBtn').disabled = false;
+      }
+    });
+    document.getElementById('descCancel').addEventListener('click', () => {
+      document.getElementById('descModal').classList.remove('show');
+    });
+    document.getElementById('descConfirm').addEventListener('click', async () => {
+      const val = document.getElementById('descInput').value.trim();
+      if (!val){ document.getElementById('descErr').style.display='block'; return; }
+      document.getElementById('descConfirm').disabled = true;
+      await clockOutWithDescription(val);
+      document.getElementById('descConfirm').disabled = false;
+      document.getElementById('descModal').classList.remove('show');
+    });
+  }
+  function wireTeam(){
+    document.getElementById('loadTeamBtn').addEventListener('click', loadTeamData);
+    document.getElementById('exportBtn').addEventListener('click', exportToExcel);
+  }
+
+  let appStarted = false;
+  function startApp(){
+    wireTabs(); wirePunch(); wireTeam();
+    if (!appStarted){ appStarted = true; }
+    refreshMyTab();
+    setInterval(refreshMyTab, 60000);
+  }
+
+  tickLiveClock();
+  document.getElementById('authWrap').style.display = 'block';
+})();
+</script>
+</body>
+</html>
