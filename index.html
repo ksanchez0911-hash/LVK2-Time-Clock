@@ -213,6 +213,7 @@
             <div class="elapsed-label" id="elapsedLabel">No active session</div>
             <button class="punch-btn in" id="punchBtn">Clock In</button>
             <div class="status-msg" id="punchMsg"></div>
+            <button class="signout" id="logPastBtn" style="color:var(--grey); margin-top:14px;">+ Log a past session</button>
           </div>
           <div class="totals-row">
             <div class="total-box"><div class="num mono" id="todayTotal">0h 00m</div><div class="lbl">Today</div></div>
@@ -269,6 +270,22 @@
   </div>
 </div>
 
+<div class="modal-backdrop" id="pastModal">
+  <div class="modal">
+    <h4>Log a past session</h4>
+    <p>Add hours you already worked but didn't clock in real-time for. This is added as its own record and won't change anything already logged.</p>
+    <div class="field"><label>Date</label><input type="date" id="pastDate"></div>
+    <div class="field"><label>Start Time</label><input type="time" id="pastStart"></div>
+    <div class="field"><label>End Time</label><input type="time" id="pastEnd"></div>
+    <div class="field"><label>Description</label><textarea id="pastDesc" placeholder="What did you work on during this time?" style="min-height:70px;"></textarea></div>
+    <div class="err" id="pastErr"></div>
+    <div class="modal-actions">
+      <button class="btn" id="pastCancel">Cancel</button>
+      <button class="btn primary" id="pastConfirm">Add Session</button>
+    </div>
+  </div>
+</div>
+
 <script>
 (function(){
 
@@ -295,6 +312,12 @@
   // page's source can find it. It just stops a leaked link from turning
   // into random strangers signing up.
   const SIGNUP_ACCESS_CODE = "LVK2-Partners-2026";
+
+  // Minutes of no mouse/keyboard/touch activity before someone is auto
+  // clocked-out (if a session is open) and signed out. Adjust as needed —
+  // note this will clock someone out even if they're still working but
+  // away from the keyboard (a call, a meeting, hands-on prototype work).
+  const IDLE_TIMEOUT_MINUTES = 10;
   function usernameToEmail(u){
     const clean = (u||'').trim().toLowerCase().replace(/[^a-z0-9._-]/g,'');
     return clean + FAKE_DOMAIN;
@@ -391,6 +414,7 @@
     enteredUid = user.uid;
     currentUser = user;
     myProfile = profile;
+    lastActivityTime = Date.now();
     document.getElementById('authWrap').style.display = 'none';
     document.getElementById('whoamiBox').style.display = 'flex';
     document.getElementById('whoamiName').textContent = myProfile.displayName;
@@ -437,7 +461,7 @@
       weekStart: isoDate(weekStartOf(now))
     };
     const ref = await db.collection('entries').add(entry);
-    statusState = { clockedIn:true, clockInISO: now.toISOString(), entryId: ref.id };
+    statusState = { clockedIn:true, clockInISO: now.toISOString(), entryId: ref.id, date: entry.date };
     await db.collection('status').doc(currentUser.uid).set(statusState);
     await refreshMyTab();
   }
@@ -483,8 +507,61 @@
   // ---------- my tab rendering ----------
   let myWeekChart = null;
 
+  let midnightNotice = null;
+
+  async function autoSplitAtMidnight(){
+    if (!statusState.clockedIn || !statusState.entryId) return;
+    let sessionDate = statusState.date || isoDate(new Date(statusState.clockInISO));
+    const today = isoDate(new Date());
+    if (sessionDate === today) return; // still the same calendar day, nothing to do
+
+    let currentEntryId = statusState.entryId;
+    let daysSplit = 0;
+
+    // Walk forward one calendar day at a time in case the session was left
+    // open across more than one midnight, closing each day at 23:59:59 and
+    // opening a fresh continuation entry at 00:00:00 the next day.
+    while (sessionDate !== today){
+      const dayEnd = new Date(sessionDate+'T23:59:59');
+      await db.collection('entries').doc(currentEntryId).update({
+        clockOut: dayEnd.toISOString(),
+        description: '(Work continued past midnight — see the next day\'s entry for the rest of this session)'
+      });
+
+      const nextDateObj = new Date(sessionDate+'T00:00:00');
+      nextDateObj.setDate(nextDateObj.getDate()+1);
+      const nextDateISO = isoDate(nextDateObj);
+      const nextStart = new Date(nextDateISO+'T00:00:00');
+
+      const ref = await db.collection('entries').add({
+        uid: currentUser.uid,
+        displayName: myProfile.displayName,
+        clockIn: nextStart.toISOString(),
+        clockOut: null,
+        description: null,
+        date: nextDateISO,
+        weekStart: isoDate(weekStartOf(nextStart))
+      });
+      currentEntryId = ref.id;
+      sessionDate = nextDateISO;
+      daysSplit++;
+    }
+
+    statusState = {
+      clockedIn:true,
+      clockInISO: new Date(sessionDate+'T00:00:00').toISOString(),
+      entryId: currentEntryId,
+      date: sessionDate
+    };
+    await db.collection('status').doc(currentUser.uid).set(statusState);
+    midnightNotice = daysSplit > 1
+      ? 'Your open session crossed multiple midnights and was split across each day. You\'re still clocked in, continuing from 12:00 AM today.'
+      : 'Your session crossed midnight — hours before 12:00 AM were logged to the previous day, and tracking continued into today. You\'re still clocked in.';
+  }
+
   async function refreshMyTab(){
     await loadStatus();
+    await autoSplitAtMidnight();
     const pill = document.getElementById('statusPill');
     const pillText = document.getElementById('statusText');
     const btn = document.getElementById('punchBtn');
@@ -515,6 +592,12 @@
     renderTodaySessions(todayEntries);
     renderMyWeekChart(weekEntries, ws);
     tickElapsed();
+
+    if (midnightNotice){
+      document.getElementById('punchMsg').textContent = midnightNotice;
+      document.getElementById('punchMsg').style.color = 'var(--gold)';
+      midnightNotice = null;
+    }
   }
 
   function renderTodaySessions(sessions){
@@ -711,6 +794,30 @@
     const el = document.getElementById('liveClock');
     setInterval(() => { el.textContent = new Date().toLocaleTimeString(); }, 1000);
   }
+
+  // ---------- idle timeout ----------
+  let lastActivityTime = Date.now();
+  let idleHandling = false;
+  ['mousemove','mousedown','keydown','touchstart','scroll','click'].forEach(evt => {
+    document.addEventListener(evt, () => { lastActivityTime = Date.now(); }, { passive:true });
+  });
+
+  async function checkIdleTimeout(){
+    if (!currentUser || idleHandling) return;
+    const idleMs = Date.now() - lastActivityTime;
+    if (idleMs < IDLE_TIMEOUT_MINUTES * 60000) return;
+
+    // Security-only timeout: sign the person out of their session, but
+    // never touch an open clock-in. The session and elapsed time keep
+    // running in the database untouched — they just have to log back in
+    // to see it or clock out.
+    idleHandling = true;
+    try { await auth.signOut(); }
+    catch(e){ console.error('idle timeout sign-out failed', e); }
+    idleHandling = false;
+  }
+  setInterval(checkIdleTimeout, 15000);
+
   function wireTabs(){
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -754,9 +861,64 @@
     document.getElementById('exportBtn').addEventListener('click', exportToExcel);
   }
 
+  function wirePastEntry(){
+    const modal = document.getElementById('pastModal');
+    document.getElementById('logPastBtn').addEventListener('click', () => {
+      document.getElementById('pastDate').value = isoDate(new Date());
+      document.getElementById('pastStart').value = '';
+      document.getElementById('pastEnd').value = '';
+      document.getElementById('pastDesc').value = '';
+      document.getElementById('pastErr').style.display = 'none';
+      modal.classList.add('show');
+    });
+    document.getElementById('pastCancel').addEventListener('click', () => modal.classList.remove('show'));
+    document.getElementById('pastConfirm').addEventListener('click', async () => {
+      const err = document.getElementById('pastErr');
+      const dateVal = document.getElementById('pastDate').value;
+      const startVal = document.getElementById('pastStart').value;
+      const endVal = document.getElementById('pastEnd').value;
+      const desc = document.getElementById('pastDesc').value.trim();
+
+      if (!dateVal || !startVal || !endVal || !desc){
+        err.textContent = 'All fields are required, including a description.';
+        err.style.display = 'block'; return;
+      }
+      const clockIn = new Date(dateVal+'T'+startVal+':00');
+      const clockOut = new Date(dateVal+'T'+endVal+':00');
+      if (clockOut <= clockIn){
+        err.textContent = 'End time must be after start time.';
+        err.style.display = 'block'; return;
+      }
+      if (clockIn > new Date()){
+        err.textContent = 'This session is in the future — check the date and times.';
+        err.style.display = 'block'; return;
+      }
+
+      const btn = document.getElementById('pastConfirm');
+      btn.disabled = true;
+      try {
+        await db.collection('entries').add({
+          uid: currentUser.uid,
+          displayName: myProfile.displayName,
+          clockIn: clockIn.toISOString(),
+          clockOut: clockOut.toISOString(),
+          description: desc,
+          date: dateVal,
+          weekStart: isoDate(weekStartOf(clockIn))
+        });
+        modal.classList.remove('show');
+        await refreshMyTab();
+      } catch(e){
+        err.textContent = 'Failed to save: '+e.message;
+        err.style.display = 'block';
+      }
+      btn.disabled = false;
+    });
+  }
+
   let appStarted = false;
   function startApp(){
-    wireTabs(); wirePunch(); wireTeam();
+    wireTabs(); wirePunch(); wireTeam(); wirePastEntry();
     if (!appStarted){ appStarted = true; }
     refreshMyTab();
     setInterval(refreshMyTab, 60000);
