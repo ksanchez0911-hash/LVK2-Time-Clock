@@ -105,6 +105,8 @@
   .btn.gold{ background:var(--gold); color:#fff; border-color:var(--gold); }
   .btn.gold:hover{ background:#87692F; }
   .btn:disabled{ opacity:0.5; cursor:default; }
+  .range-control{ border:1px solid var(--line); background:var(--paper); color:var(--ink); padding:9px 12px; border-radius:7px; font-size:13px; font-family:inherit; }
+  .range-control:focus{ outline:2px solid var(--gold); border-color:var(--gold); }
 
   .partner-grid{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; margin-bottom:24px; }
   .partner-card{ background:var(--paper); border:1px solid var(--line); border-radius:10px; padding:16px; }
@@ -234,6 +236,19 @@
     <div class="tab-panel" id="tab-team">
       <div class="toolbar">
         <button class="btn primary" id="loadTeamBtn">Load Team Data</button>
+        <select id="rangeSelect" class="range-control">
+          <option value="all">All time</option>
+          <option value="7">Last 7 days</option>
+          <option value="30">Last 30 days</option>
+          <option value="90">Last 3 months</option>
+          <option value="365">Last year</option>
+          <option value="custom">Custom range&hellip;</option>
+        </select>
+        <span id="customRangeWrap" style="display:none; align-items:center; gap:8px;">
+          <input type="date" id="rangeFrom" class="range-control">
+          <span style="color:var(--grey); font-size:13px;">to</span>
+          <input type="date" id="rangeTo" class="range-control">
+        </span>
         <button class="btn gold" id="exportBtn" disabled>Export to Excel</button>
         <span class="status-msg" id="teamMsg"></span>
       </div>
@@ -246,7 +261,7 @@
         <h3>Full Activity Log</h3>
         <div style="overflow-x:auto;">
           <table class="logtable" id="logTable">
-            <thead><tr><th>Partner</th><th>Date</th><th>Clock In</th><th>Clock Out</th><th>Duration</th><th>Description</th></tr></thead>
+            <thead><tr><th>Partner</th><th>Date</th><th>Clock In</th><th>Clock Out</th><th>Duration</th><th>Description</th><th></th></tr></thead>
             <tbody id="logTableBody"><tr><td colspan="6" class="empty-note">Click "Load Team Data" to view records.</td></tr></tbody>
           </table>
         </div>
@@ -282,6 +297,22 @@
     <div class="modal-actions">
       <button class="btn" id="pastCancel">Cancel</button>
       <button class="btn primary" id="pastConfirm">Add Session</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="editModal">
+  <div class="modal">
+    <h4>Edit session</h4>
+    <p>Correct the times or description for this session. Only you can edit your own entries.</p>
+    <div class="field"><label>Date</label><input type="date" id="editDate"></div>
+    <div class="field"><label>Start Time</label><input type="time" id="editStart"></div>
+    <div class="field"><label>End Time</label><input type="time" id="editEnd"></div>
+    <div class="field"><label>Description</label><textarea id="editDesc" style="min-height:70px;"></textarea></div>
+    <div class="err" id="editErr"></div>
+    <div class="modal-actions">
+      <button class="btn" id="editCancel">Cancel</button>
+      <button class="btn primary" id="editConfirm">Save Changes</button>
     </div>
   </div>
 </div>
@@ -655,6 +686,51 @@
   }
 
   // ---------- team overview ----------
+  function getDateRangeFilter(){
+    const sel = document.getElementById('rangeSelect').value;
+    if (sel === 'all') return null;
+    if (sel === 'custom'){
+      const from = document.getElementById('rangeFrom').value || '0001-01-01';
+      const to = document.getElementById('rangeTo').value || '9999-12-31';
+      return { from, to };
+    }
+    const days = parseInt(sel, 10);
+    const to = isoDate(new Date());
+    const fromD = new Date(); fromD.setDate(fromD.getDate() - days);
+    return { from: isoDate(fromD), to };
+  }
+
+  function getFilteredEntries(){
+    if (!teamCache) return [];
+    const range = getDateRangeFilter();
+    if (!range) return teamCache.entries;
+    return teamCache.entries.filter(e => e.date >= range.from && e.date <= range.to);
+  }
+
+  function rangeLabel(){
+    const sel = document.getElementById('rangeSelect').value;
+    if (sel === 'all') return 'all-time';
+    if (sel === 'custom'){
+      const range = getDateRangeFilter();
+      return range.from+'_to_'+range.to;
+    }
+    return 'last-'+sel+'-days';
+  }
+
+  function wireRangeFilter(){
+    document.getElementById('rangeSelect').addEventListener('change', () => {
+      const isCustom = document.getElementById('rangeSelect').value === 'custom';
+      document.getElementById('customRangeWrap').style.display = isCustom ? 'inline-flex' : 'none';
+      if (teamCache){ renderLogTable(); updateExportState(); }
+    });
+    document.getElementById('rangeFrom').addEventListener('change', () => { if (teamCache){ renderLogTable(); updateExportState(); } });
+    document.getElementById('rangeTo').addEventListener('change', () => { if (teamCache){ renderLogTable(); updateExportState(); } });
+  }
+
+  function updateExportState(){
+    document.getElementById('exportBtn').disabled = getFilteredEntries().length === 0;
+  }
+
   async function loadTeamData(){
     const msg = document.getElementById('teamMsg');
     const loadBtn = document.getElementById('loadTeamBtn');
@@ -663,7 +739,7 @@
       const [entries, users] = await Promise.all([fetchAllEntries(), fetchAllUsers()]);
       teamCache = { entries, users };
       msg.textContent = 'Loaded '+entries.length+' session(s) across '+users.length+' team member(s).';
-      document.getElementById('exportBtn').disabled = entries.length === 0;
+      updateExportState();
     } catch(e){
       msg.textContent = 'Failed to load team data: '+e.message;
     }
@@ -727,7 +803,11 @@
 
   function renderLogTable(){
     const body = document.getElementById('logTableBody');
-    const rows = teamCache.entries.map(e => ({
+    const filtered = getFilteredEntries();
+    const rows = filtered.map(e => ({
+      id: e.id,
+      isMine: e.uid === currentUser.uid,
+      isOpen: !e.clockOut,
       user: e.displayName || e.uid,
       date: e.date,
       inT: fmtTime(e.clockIn),
@@ -736,19 +816,21 @@
       desc: e.description || '—',
       sortKey: e.date + e.clockIn
     })).sort((a,b) => b.sortKey.localeCompare(a.sortKey));
-    if (!rows.length){ body.innerHTML = '<tr><td colspan="6" class="empty-note">No records found yet.</td></tr>'; return; }
+    if (!rows.length){ body.innerHTML = '<tr><td colspan="7" class="empty-note">No records found for this range.</td></tr>'; return; }
     body.innerHTML = rows.map(r =>
-      '<tr><td class="tag-user">'+escapeHtml(r.user)+'</td><td>'+fmtDateShort(r.date)+'</td><td class="mono">'+r.inT+'</td><td class="mono">'+r.outT+'</td><td class="mono">'+r.dur+'</td><td>'+escapeHtml(r.desc)+'</td></tr>'
+      '<tr><td class="tag-user">'+escapeHtml(r.user)+'</td><td>'+fmtDateShort(r.date)+'</td><td class="mono">'+r.inT+'</td><td class="mono">'+r.outT+'</td><td class="mono">'+r.dur+'</td><td>'+escapeHtml(r.desc)+'</td>'
+      + '<td>'+(r.isMine && !r.isOpen ? '<button class="rowbtn" data-edit-id="'+r.id+'">Edit</button>' : '')+'</td></tr>'
     ).join('');
   }
 
   function exportToExcel(){
-    if (!teamCache || !teamCache.entries.length) return;
+    const filtered = getFilteredEntries();
+    if (!filtered.length) return;
     const detailRows = [['Partner','Role','Date','Day of Week','Clock In','Clock Out','Duration (hrs)','Description']];
     const summaryMap = {};
     const userMeta = Object.fromEntries(teamCache.users.map(u => [u.uid, u]));
 
-    teamCache.entries.slice().sort((a,b)=> (a.date+a.clockIn).localeCompare(b.date+b.clockIn)).forEach(e => {
+    filtered.slice().sort((a,b)=> (a.date+a.clockIn).localeCompare(b.date+b.clockIn)).forEach(e => {
       const u = userMeta[e.uid] || { displayName: e.displayName, role:'' };
       const durSec = e.clockOut ? (new Date(e.clockOut)-new Date(e.clockIn))/1000 : (Date.now()-new Date(e.clockIn))/1000;
       detailRows.push([
@@ -784,7 +866,7 @@
     const blob = new Blob([wbout], { type:'application/octet-stream' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url; a.download = 'LVK2_Time_Log_'+isoDate(new Date())+'.xlsx';
+    a.href = url; a.download = 'LVK2_Time_Log_'+rangeLabel()+'_exported-'+isoDate(new Date())+'.xlsx';
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     URL.revokeObjectURL(url);
   }
@@ -861,6 +943,71 @@
     document.getElementById('exportBtn').addEventListener('click', exportToExcel);
   }
 
+  function wireEditEntry(){
+    const modal = document.getElementById('editModal');
+    let editingId = null;
+
+    document.getElementById('logTableBody').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-edit-id]');
+      if (!btn) return;
+      const id = btn.getAttribute('data-edit-id');
+      const entry = teamCache.entries.find(en => en.id === id);
+      if (!entry) return;
+      editingId = id;
+      document.getElementById('editDate').value = entry.date;
+      document.getElementById('editStart').value = new Date(entry.clockIn).toTimeString().slice(0,5);
+      document.getElementById('editEnd').value = new Date(entry.clockOut).toTimeString().slice(0,5);
+      document.getElementById('editDesc').value = entry.description || '';
+      document.getElementById('editErr').style.display = 'none';
+      modal.classList.add('show');
+    });
+
+    document.getElementById('editCancel').addEventListener('click', () => modal.classList.remove('show'));
+
+    document.getElementById('editConfirm').addEventListener('click', async () => {
+      const err = document.getElementById('editErr');
+      const dateVal = document.getElementById('editDate').value;
+      const startVal = document.getElementById('editStart').value;
+      const endVal = document.getElementById('editEnd').value;
+      const desc = document.getElementById('editDesc').value.trim();
+
+      if (!dateVal || !startVal || !endVal || !desc){
+        err.textContent = 'All fields are required, including a description.';
+        err.style.display = 'block'; return;
+      }
+      const clockIn = new Date(dateVal+'T'+startVal+':00');
+      const clockOut = new Date(dateVal+'T'+endVal+':00');
+      if (clockOut <= clockIn){
+        err.textContent = 'End time must be after start time.';
+        err.style.display = 'block'; return;
+      }
+
+      const btn = document.getElementById('editConfirm');
+      btn.disabled = true;
+      try {
+        const patch = {
+          clockIn: clockIn.toISOString(),
+          clockOut: clockOut.toISOString(),
+          description: desc,
+          date: dateVal,
+          weekStart: isoDate(weekStartOf(clockIn))
+        };
+        await db.collection('entries').doc(editingId).update(patch);
+        // patch the in-memory cache so the view updates without a full re-fetch
+        const idx = teamCache.entries.findIndex(en => en.id === editingId);
+        if (idx !== -1) Object.assign(teamCache.entries[idx], patch);
+        modal.classList.remove('show');
+        renderLogTable();
+        await renderPartnerGrid();
+        renderTeamChart();
+      } catch(e){
+        err.textContent = 'Failed to save: '+e.message;
+        err.style.display = 'block';
+      }
+      btn.disabled = false;
+    });
+  }
+
   function wirePastEntry(){
     const modal = document.getElementById('pastModal');
     document.getElementById('logPastBtn').addEventListener('click', () => {
@@ -918,7 +1065,7 @@
 
   let appStarted = false;
   function startApp(){
-    wireTabs(); wirePunch(); wireTeam(); wirePastEntry();
+    wireTabs(); wirePunch(); wireTeam(); wirePastEntry(); wireRangeFilter(); wireEditEntry();
     if (!appStarted){ appStarted = true; }
     refreshMyTab();
     setInterval(refreshMyTab, 60000);
